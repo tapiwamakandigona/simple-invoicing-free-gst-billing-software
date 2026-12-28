@@ -850,6 +850,44 @@ class TestCreditNotes:
         performance = client.get("/api/analytics/product-performance", params=june_only).json()["rows"][0]
         assert (performance["units_returned"], performance["revenue"]) == (1, -1000.00)
 
+    def test_average_invoice_value_ignores_credit_notes(self, client):
+        """Issue #1958: the average is what the month's bills came to divided by
+        their count, in the rows, the totals and the CSV."""
+        widget = _create_product(client, "CN-AVG", "Widget", 650)
+        ledger = _create_ledger(client, "Acme")
+
+        def bill(quantity, month):
+            return _create_invoice(client, ledger, [
+                {"product_id": widget, "quantity": quantity, "unit_price": 650, "gst_rate": 5},
+            ], invoice_date=datetime(2026, month, 10, 12, 0))
+
+        april = bill(4, 4)  # 2,730
+        may = bill(2, 5)  # 1,365, returned in full the same month
+        bill(1, 5)  # 682.50
+        bill(1, 6)  # 682.50, less than the note dated in June
+        _create_note(client, may, {may["items"][0]["id"]: 2}, credit_note_date=date(2026, 5, 20))
+        _create_note(client, april, {april["items"][0]["id"]: 2}, credit_note_date=date(2026, 6, 20))
+        _create_note(client, april, {april["items"][0]["id"]: 1}, credit_note_date=date(2026, 7, 20))
+
+        params = {"from_date": "2026-04-01", "to_date": "2026-07-31"}
+        report = client.get("/api/analytics/sales-by-month", params=params).json()
+        assert [
+            (row["invoice_count"], row["total_sales"], row["average_invoice_value"]) for row in report["rows"]
+        ] == [
+            (1, 2730.00, 2730.00),
+            (2, 682.50, 1023.75),
+            (1, -682.50, 682.50),
+            (0, -682.50, 0.00),
+        ]
+        # 5,460 billed over 4 invoices.
+        assert (report["totals"]["total_sales"], report["totals"]["average_invoice_value"]) == (2047.50, 1365.00)
+
+        body = client.get("/api/analytics/sales-by-month/csv", params=params).content.decode("utf-8-sig")
+        rows = [row for row in csv.reader(StringIO(body)) if row]
+        assert [row[-1] for row in rows] == [
+            "Average Invoice Value", "2730.00", "1023.75", "682.50", "0.00", "1365.00",
+        ]
+
     def test_inward_note_reduces_purchase_reports_only(self, client):
         """A supplier's (inward) note takes a purchase off the purchase-side
         reports and leaves every sales report alone; an outward note does the

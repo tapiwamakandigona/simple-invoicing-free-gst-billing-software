@@ -154,7 +154,8 @@ def get_dashboard_metrics(
         .one()
     )
     sales_count = int(sales_row[0] or 0)
-    total_sales = Decimal(str(sales_row[2] or 0)) - Decimal(str(credit_note_row[0] or 0))
+    billed_sales = Decimal(str(sales_row[2] or 0))
+    total_sales = billed_sales - Decimal(str(credit_note_row[0] or 0))
     total_purchases = Decimal(str(sales_row[3] or 0)) - Decimal(str(credit_note_row[1] or 0))
     this_month_sales = Decimal(str(sales_row[4] or 0)) - Decimal(str(credit_note_row[2] or 0))
     sales = SalesMetrics(
@@ -163,7 +164,8 @@ def get_dashboard_metrics(
         total_sales=float(total_sales),
         total_purchases=float(total_purchases),
         this_month_sales=float(this_month_sales),
-        average_invoice_value=float(total_sales / sales_count) if sales_count else 0.0,
+        # Credit notes lower the value sold, not the number of invoices.
+        average_invoice_value=float(billed_sales / sales_count) if sales_count else 0.0,
     )
 
     # --- Receivables (shares the canonical dues definition) --------------

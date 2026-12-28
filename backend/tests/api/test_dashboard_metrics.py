@@ -402,7 +402,8 @@ def test_dashboard_net_sales_this_month_and_top_products_match_analytics_after_c
     metrics = client.get("/api/dashboard/metrics").json()
     assert metrics["sales"]["total_sales"] == 9440
     assert metrics["sales"]["this_month_sales"] == 9440
-    assert metrics["sales"]["average_invoice_value"] == 9440
+    # The average bill is the invoice as billed; the note does not shrink it (#1958).
+    assert metrics["sales"]["average_invoice_value"] == 11800
     assert metrics["charts"]["monthly"][-1]["sales"] == 9440
     assert [(row["product_id"], row["quantity"], row["revenue"]) for row in metrics["charts"]["top_products"]] == [
         (product, 8, 9440),
@@ -420,6 +421,46 @@ def test_dashboard_net_sales_this_month_and_top_products_match_analytics_after_c
     )
     assert analytics.status_code == 200, analytics.text
     assert analytics.json()["totals"]["total_sales"] == metrics["sales"]["this_month_sales"]
+
+
+def test_dashboard_average_invoice_ignores_credit_notes(client):
+    """Issue #1958: the average divides what the bills came to by the bill count,
+    so a fully returned bill lowers Net sales but not the average."""
+    product = _create_product(client, "DASH-AVG", "Averaged Widget", 650, initial_quantity=20)
+    ledger = _create_ledger(client, "Average Customer")
+    # 5% GST on 2,600, 1,300 and 650.
+    invoices = []
+    for quantity in (4, 2, 1):
+        response = client.post(
+            "/api/invoices/",
+            json={
+                "voucher_type": "sales",
+                "ledger_id": ledger,
+                "items": [{"product_id": product, "quantity": quantity, "unit_price": 650, "gst_rate": 5}],
+            },
+        )
+        assert response.status_code == 200, response.text
+        invoices.append(response.json())
+    assert [invoice["total_amount"] for invoice in invoices] == [2730, 1365, 682.5]
+
+    returned = invoices[1]
+    note = client.post(
+        "/api/credit-notes/",
+        json={
+            "ledger_id": ledger,
+            "credit_note_type": "return",
+            "direction": "outward",
+            "invoice_ids": [returned["id"]],
+            "items": [
+                {"invoice_id": returned["id"], "invoice_item_id": returned["items"][0]["id"], "quantity": 2},
+            ],
+        },
+    )
+    assert note.status_code == 201, note.text
+
+    sales = client.get("/api/dashboard/metrics").json()["sales"]
+    assert sales["total_sales"] == 3412.5
+    assert sales["average_invoice_value"] == 1592.5
 
 
 def test_dashboard_top_product_of_a_fully_returned_rounded_bill_is_zero(client):
